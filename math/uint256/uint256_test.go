@@ -4028,6 +4028,80 @@ func TestUint256Format(t *testing.T) {
 		want: "",
 	}, {
 		// ---------------------------------------------------------------------
+		// Sign flags ('+' and ' ') for the always non-negative value.
+		// ---------------------------------------------------------------------
+
+		name: "decimal always-print-sign flag",
+		n:    "ff",
+		fmt:  "%+d",
+		want: "+255",
+	}, {
+		name: "decimal space flag",
+		n:    "ff",
+		fmt:  "% d",
+		want: " 255",
+	}, {
+		name: "sign flag takes precedence over space flag",
+		n:    "ff",
+		fmt:  "%+ d",
+		want: "+255",
+	}, {
+		name: "hex sign flag with base prefix",
+		n:    "ff",
+		fmt:  "%+#x",
+		want: "+0xff",
+	}, {
+		name: "hex space flag with base prefix",
+		n:    "ff",
+		fmt:  "% #x",
+		want: " 0xff",
+	}, {
+		name: "octal 0o prefix with sign flag",
+		n:    "ff",
+		fmt:  "%+O",
+		want: "+0o377",
+	}, {
+		name: "binary sign flag",
+		n:    "ff",
+		fmt:  "%+b",
+		want: "+11111111",
+	}, {
+		name: "sign counts towards width with space pad",
+		n:    "7",
+		fmt:  "%+10d",
+		want: "        +7",
+	}, {
+		name: "sign before zero pad with width",
+		n:    "7",
+		fmt:  "%+010d",
+		want: "+000000007",
+	}, {
+		name: "sign with left justify",
+		n:    "7",
+		fmt:  "%+-10d",
+		want: "+7        ",
+	}, {
+		name: "sign before zero pad with base prefix and width",
+		n:    "7",
+		fmt:  "%+#010x",
+		want: "+0x0000007",
+	}, {
+		name: "sign with precision zero pad and width",
+		n:    "7",
+		fmt:  "%+8.4x",
+		want: "   +0007",
+	}, {
+		name: "sign suppressed when value is zero and precision is zero",
+		n:    "0",
+		fmt:  "%+.0d",
+		want: "",
+	}, {
+		name: "space sign emitted for zero value",
+		n:    "0",
+		fmt:  "% d",
+		want: " 0",
+	}, {
+		// ---------------------------------------------------------------------
 		// Misc.
 		// ---------------------------------------------------------------------
 
