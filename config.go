@@ -1387,6 +1387,8 @@ func tlsCurve(curve string) (elliptic.Curve, error) {
 	switch curve {
 	case "P-521":
 		return elliptic.P521(), nil
+	case "P-384":
+		return elliptic.P384(), nil
 	case "P-256":
 		return elliptic.P256(), nil
 	default:
