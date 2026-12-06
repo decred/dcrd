@@ -53,7 +53,7 @@ const (
 	maxUtxoCacheMaxSize     = 32768 // 32 GiB
 
 	// Defaults for RPC server options and policy.
-	defaultTLSCurve             = "P-256"
+	defaultTLSCurve             = "P-521"
 	defaultMaxRPCClients        = 10
 	defaultMaxRPCWebsockets     = 25
 	defaultMaxRPCConcurrentReqs = 20
@@ -141,7 +141,7 @@ type config struct {
 	RPCLimitPass         string   `long:"rpclimitpass" default-mask:"-" description:"Password for limited RPC connections"`
 	RPCCert              string   `long:"rpccert" description:"File containing the certificate file"`
 	RPCKey               string   `long:"rpckey" description:"File containing the certificate key"`
-	TLSCurve             string   `long:"tlscurve" description:"Curve to use when generating TLS keypairs"`
+	TLSCurve             string   `long:"tlscurve" description:"Curve to use when generating TLS keypairs; (one of: P-256, P-384, P-521)"`
 	AltDNSNames          []string `long:"altdnsnames" description:"Specify additional DNS names to use when generating the RPC server certificate" env:"DCRD_ALT_DNSNAMES" env-delim:","`
 	DisableTLS           bool     `long:"notls" description:"Disable TLS for the RPC server -- NOTE: This is only allowed if the RPC server is bound to localhost"`
 	RPCMaxClients        int      `long:"rpcmaxclients" description:"Max number of RPC clients for standard connections"`
