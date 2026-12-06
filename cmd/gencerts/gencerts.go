@@ -51,7 +51,7 @@ type config struct {
 
 func main() {
 	cfg := config{
-		Algo:  "P-256",
+		Algo:  "P-521",
 		Years: 10,
 		Org:   "gencerts",
 	}
