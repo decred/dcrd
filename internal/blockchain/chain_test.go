@@ -20,6 +20,7 @@ import (
 	"github.com/decred/dcrd/blockchain/v5/chaingen"
 	"github.com/decred/dcrd/chaincfg/chainhash"
 	"github.com/decred/dcrd/chaincfg/v3"
+	"github.com/decred/dcrd/database/v3"
 	"github.com/decred/dcrd/dcrutil/v4"
 	"github.com/decred/dcrd/txscript/v4/stdaddr"
 	"github.com/decred/dcrd/wire"
@@ -458,6 +459,76 @@ func nodeHeaders(nodes []*blockNode, indexes ...int) []wire.BlockHeader {
 		headers = append(headers, nodes[idx].Header())
 	}
 	return headers
+}
+
+// TestDisconnectBestStateWorkSum ensures the best chain state stored in the
+// database after disconnecting the tip block commits to the cumulative work of
+// the new tip as opposed to that of the disconnected block.
+func TestDisconnectBestStateWorkSum(t *testing.T) {
+	// Create a test harness initialized with the genesis block as the tip.
+	params := chaincfg.RegNetParams()
+	g := newChaingenHarness(t, params)
+
+	// expectStoredWorkSum ensures the best chain state stored in the database
+	// refers to the current tip and commits to its cumulative work.
+	expectStoredWorkSum := func(tipName string) {
+		t.Helper()
+
+		g.ExpectTip(tipName)
+		tipHash := g.BlockByName(tipName).BlockHash()
+		tip := g.chain.index.LookupNode(&tipHash)
+		if tip == nil {
+			t.Fatalf("unable to find block %q (hash %s) in the block index",
+				tipName, tipHash)
+		}
+
+		var state bestChainState
+		err := g.chain.db.View(func(dbTx database.Tx) error {
+			var err error
+			state, err = dbFetchBestState(dbTx)
+			return err
+		})
+		if err != nil {
+			t.Fatalf("unexpected error fetching best chain state: %v", err)
+		}
+		if state.hash != tipHash {
+			t.Fatalf("stored best chain state hash mismatch -- got %s, "+
+				"want %s", state.hash, tipHash)
+		}
+		if state.workSum != tip.workSum {
+			t.Fatalf("stored best chain state work sum mismatch for block "+
+				"%q -- got %s, want %s", tipName, state.workSum.String(),
+				tip.workSum.String())
+		}
+	}
+
+	// Ensure the stored work sum starts out as that of the genesis block.
+	expectStoredWorkSum("genesis")
+
+	// Add the required first block and ensure the stored work sum is updated
+	// to that of the new tip.
+	//
+	//   genesis -> bfb
+	g.CreateBlockOne("bfb", 0)
+	g.AcceptTipBlock()
+	expectStoredWorkSum("bfb")
+
+	// Extend the main chain and ensure the stored work sum is updated to that
+	// of the new tip.
+	//
+	//   genesis -> bfb -> b1
+	g.NextBlock("b1", nil, nil)
+	g.AcceptTipBlock()
+	expectStoredWorkSum("b1")
+
+	// Invalidate the tip so it is disconnected without connecting any other
+	// blocks and ensure the stored work sum is that of the new tip as opposed
+	// to that of the disconnected block.
+	//
+	//   genesis -> bfb
+	//                  \-> b1 (invalid)
+	g.InvalidateBlockAndExpectTip("b1", nil, "bfb")
+	expectStoredWorkSum("bfb")
 }
 
 // TestLocateInventory ensures that locating inventory via the LocateHeaders and
