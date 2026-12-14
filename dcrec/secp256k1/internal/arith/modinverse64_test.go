@@ -1013,3 +1013,163 @@ func TestTransitionInversesRandom(t *testing.T) {
 		testTransitionInverses(t, f, g)
 	}
 }
+
+// testModInverseNonConst ensures [Signed62.ModInverseNonConst] computes the
+// expected modular multiplicative inverse of the given values by comparing with
+// the result computed via [big.Int].
+func testModInverseNonConst(t *testing.T, f, g *Signed62) {
+	t.Helper()
+
+	// Ensure invariants for the initial values are not violated.
+	if err := checkTransitionRemaindersInvariants(f, g); err != nil {
+		t.Fatalf("initial remainder invariants violated: %v", err)
+	}
+
+	// Calculate the mod inverse params for the implementation.
+	bigOne := big.NewInt(1)
+	bigModulus := f.ToBig()
+	bigInv62 := new(big.Int).ModInverse(bigModulus, bigTwoTo62)
+	prod := new(big.Int).Mul(bigInv62, bigModulus)
+	if prod.Mod(prod, bigTwoTo62).Cmp(bigOne) != 0 {
+		t.Fatalf("failed to compute M^-1 (mod 2^62)")
+	}
+	params := ModInverseParams{
+		Modulus: *f,
+		Inv62:   bigInv62.Int64(),
+	}
+
+	// Ensure the implementation produces the same result as stdlib big
+	// integers.
+	wantInv := big.NewInt(0)
+	if *g != zero62 {
+		wantInv = new(big.Int).ModInverse(g.ToBig(), bigModulus)
+	}
+	g.ModInverseNonConst(&params)
+	if gotInv := g.ToBig(); gotInv.Cmp(wantInv) != 0 {
+		t.Fatalf("mismatched inverse -- got %d, want %d", gotInv, wantInv)
+	}
+}
+
+// TestModInverseNonConst ensures [Signed62.ModInverseNonConst] computes the
+// expected modular multiplicative inverse of edge cases by comparing with the
+// result computed via [big.Int].
+func TestModInverseNonConst(t *testing.T) {
+	// prime is a large 256-bit odd prime modulus used in the tests below to
+	// exercise the full [Signed62] representation.
+	var prime = "fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffe9b"
+
+	tests := []struct {
+		name string
+		f, g string
+	}{{
+		name: "g = 0",
+		f:    prime,
+		g:    "0",
+	}, {
+		name: "g = 1",
+		f:    prime,
+		g:    "1",
+	}, {
+		name: "g = 2",
+		f:    prime,
+		g:    "2",
+	}, {
+		name: "g = 3",
+		f:    prime,
+		g:    "3",
+	}, {
+		name: "g = 2^62 - 1",
+		f:    prime,
+		g:    "3fffffffffffffff",
+	}, {
+		name: "g = 2^62",
+		f:    prime,
+		g:    "4000000000000000",
+	}, {
+		name: "g = 2^62 + 1",
+		f:    prime,
+		g:    "4000000000000001",
+	}, {
+		name: "g = 2^124 - 1",
+		f:    prime,
+		g:    "fffffffffffffffffffffffffffffff",
+	}, {
+		name: "g = 2^124",
+		f:    prime,
+		g:    "10000000000000000000000000000000",
+	}, {
+		name: "g = 2^124 + 1",
+		f:    prime,
+		g:    "10000000000000000000000000000001",
+	}, {
+		name: "g = 2^186 - 1",
+		f:    prime,
+		g:    "3ffffffffffffffffffffffffffffffffffffffffffffff",
+	}, {
+		name: "g = 2^186",
+		f:    prime,
+		g:    "40000000000000000000000000000000000000000000000",
+	}, {
+		name: "g = 2^186 + 1",
+		f:    prime,
+		g:    "40000000000000000000000000000000000000000000001",
+	}, {
+		name: "g = 2^248 - 1",
+		f:    prime,
+		g:    "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+	}, {
+		name: "g = 2^248",
+		f:    prime,
+		g:    "100000000000000000000000000000000000000000000000000000000000000",
+	}, {
+		name: "g = 2^248 + 1",
+		f:    prime,
+		g:    "100000000000000000000000000000000000000000000000000000000000001",
+	}, {
+		// f is composite in the remaining cases.
+		name: "g = (f - 1)/2",
+		f:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af35",
+		g:    "2fd6645e83faf8ca8eab38b6bd40a6997ac8641173f796367c59de394529d79a",
+	}, {
+		name: "g = (f - 1)/2 + 1",
+		f:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af35",
+		g:    "2fd6645e83faf8ca8eab38b6bd40a6997ac8641173f796367c59de394529d79b",
+	}, {
+		name: "g = f - 3",
+		f:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af35",
+		g:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af32",
+	}, {
+		name: "g = f - 2",
+		f:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af35",
+		g:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af33",
+	}, {
+		name: "g = f - 1",
+		f:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af35",
+		g:    "5facc8bd07f5f1951d56716d7a814d32f590c822e7ef2c6cf8b3bc728a53af34",
+	}}
+
+	for _, test := range tests {
+		f, g := mustSigned62(test.f), mustSigned62(test.g)
+		testModInverseNonConst(t, f, g)
+	}
+}
+
+// TestModInverseNonConstRandom ensures [Signed62.ModInverseNonConst] computes
+// the expected modular multiplicative inverse of valid random inputs by
+// comparing with the result computed via [big.Int].
+func TestModInverseNonConstRandom(t *testing.T) {
+	// Use a unique random seed each test instance and log it if the tests fail.
+	seed := time.Now().UnixNano()
+	rng := rand.New(rand.NewSource(seed))
+	defer func(t *testing.T, seed int64) {
+		if t.Failed() {
+			t.Logf("random seed: %d", seed)
+		}
+	}(t, seed)
+
+	for i := 0; i < 1000; i++ {
+		// Run the tests with a random non-negative coprime pair.
+		f, g := randSigned62NonNegCoprimePair(t, rng)
+		testModInverseNonConst(t, f, g)
+	}
+}
