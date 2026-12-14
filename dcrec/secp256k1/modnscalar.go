@@ -7,9 +7,7 @@ package secp256k1
 import (
 	"encoding/binary"
 	"encoding/hex"
-	"math/big"
 	"math/bits"
-	"sync"
 
 	"github.com/decred/dcrd/dcrec/secp256k1/v4/internal/arith"
 )
@@ -837,27 +835,41 @@ func (s *ModNScalar) Negate() *ModNScalar {
 	return s.NegateVal(s)
 }
 
-// intPool is used to reduce allocations of [big.Int] limbs while calculating
-// inverse modulo on [ModNScalar].
-type intPool struct {
-	pool sync.Pool
+// limbsToSigned62 converts the provided scalar limbs to an [arith.Signed62].
+func limbsToSigned62(t0, t1, t2, t3 uint64) arith.Signed62 {
+	const maskLow62 = 1<<62 - 1
+	return arith.Signed62{
+		int64(t0 & maskLow62),
+		int64((t0>>62 | t1<<2) & maskLow62),
+		int64((t1>>60 | t2<<4) & maskLow62),
+		int64((t2>>58 | t3<<6) & maskLow62),
+		int64(t3 >> 56),
+	}
 }
 
-func (i *intPool) put(v *big.Int) {
-	v.SetInt64(0)
-	i.pool.Put(v)
+// signed62ToModNScalar converts the provided value that is already known to be
+// reduced modulo the group order from an [arith.Signed62] to a [ModNScalar].
+func signed62ToModNScalar(v *arith.Signed62) ModNScalar {
+	r0, r1, r2, r3, r4 := v[0], v[1], v[2], v[3], v[4]
+	return ModNScalar{n: [4]uint64{
+		uint64(r0 | r1<<62),
+		uint64(r1>>2 | r2<<60),
+		uint64(r2>>4 | r3<<58),
+		uint64(r3>>6 | r4<<56),
+	}}
 }
 
-func (i *intPool) get() *big.Int {
-	return i.pool.Get().(*big.Int)
-}
+// modNInvParams houses the modular inverse parameters for the curve order.
+var modNInvParams = arith.ModInverseParams{
+	// Modulus is the group order in the [arith.Signed62] representation.
+	Modulus: limbsToSigned62(orderLimb0, orderLimb1, orderLimb2, orderLimb3),
 
-var intP = intPool{
-	pool: sync.Pool{
-		New: func() interface{} {
-			return new(big.Int)
-		},
-	},
+	// Inv62 is the modular inverse of the group order mod 2^62.
+	//
+	// This can be verified with the following test code:
+	//   twoTo62 := new(big.Int).Lsh(big.NewInt(1), 62)
+	//   t.Logf("%x", new(big.Int).ModInverse(curveParams.N, twoTo62))
+	Inv62: 0x34f20099aa774ec1,
 }
 
 // InverseValNonConst finds the modular multiplicative inverse of the passed
@@ -866,21 +878,10 @@ var intP = intPool{
 // The scalar is returned to support chaining.  This enables syntax like:
 // s3.InverseVal(s1).Mul(s2) so that s3 = s1^-1 * s2.
 func (s *ModNScalar) InverseValNonConst(val *ModNScalar) *ModNScalar {
-	// This is making use of big integers for now.  Ideally it will be replaced
-	// with an implementation that does not depend on big integers.
-	valBytes := val.Bytes()
-
-	// Reuse [big.Int] to avoid limb allocation.
-	bigVal := intP.get().SetBytes(valBytes[:])
-	bigVal.ModInverse(bigVal, curveParams.N)
-	var bigBytes [32]byte
-	bigVal.FillBytes(bigBytes[:])
-	s.SetBytes(&bigBytes)
-
-	// Cleanup.
-	zeroArray32(&bigBytes)
-	intP.put(bigVal)
-
+	g := limbsToSigned62(val.n[0], val.n[1], val.n[2], val.n[3])
+	g.ModInverseNonConst(&modNInvParams)
+	*s = signed62ToModNScalar(&g)
+	g = arith.Signed62{}
 	return s
 }
 
