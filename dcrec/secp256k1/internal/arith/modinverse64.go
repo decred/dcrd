@@ -16,6 +16,10 @@ import (
 // low62Mask masks the low 62 bits of a value.
 const low62Mask = ((1 << 62) - 1)
 
+// zero62 is the value 0 as a [Signed62] and is used to improve code
+// readability.
+var zero62 Signed62
+
 // Signed62 is a base-2^62, 5-limb representation of an integer.  Limbs 0
 // through 3 are always maintained in the range [0, 2^62).  The final limb is
 // a signed int64 that carries both the sign of the overall value as well as any
@@ -739,4 +743,96 @@ func transitionInverses(d, e *Signed62, matrix *divstepMatrix64, params *ModInve
 	// The remaining value is the signed top limb.
 	d[4] = accD.Int64()
 	e[4] = accE.Int64()
+}
+
+// addModulusIfNegativeNonConst adds the given modulus to s if s is negative in
+// *non-constant* time.
+//
+// The caller is responsible for ensuring the addition cannot overflow.
+func (s *Signed62) addModulusIfNegativeNonConst(params *ModInverseParams) {
+	if s[4] < 0 {
+		s[0] += params.Modulus[0]
+		s[1] += params.Modulus[1]
+		s[2] += params.Modulus[2]
+		s[3] += params.Modulus[3]
+		s[4] += params.Modulus[4]
+	}
+}
+
+// normalizeLimbs normalizes the low limbs to the range [0, 2^62) and propagates
+// the signed carry into the high limb in constant time.
+func (s *Signed62) normalizeLimbs() {
+	s[1] += s[0] >> 62
+	s[0] &= low62Mask
+	s[2] += s[1] >> 62
+	s[1] &= low62Mask
+	s[3] += s[2] >> 62
+	s[2] &= low62Mask
+	s[4] += s[3] >> 62
+	s[3] &= low62Mask
+}
+
+// negateLimbsIfGCDNegativeNonConst negates all limbs if the provided flag is
+// true in *non-constant* time.
+func (s *Signed62) negateLimbsIfGCDNegativeNonConst(negative bool) {
+	if negative {
+		s[0] = -s[0]
+		s[1] = -s[1]
+		s[2] = -s[2]
+		s[3] = -s[3]
+		s[4] = -s[4]
+	}
+}
+
+// ModInverseNonConst finds the modular multiplicative inverse of s for the
+// given modulus and stores the result back in s in *non-constant* time.
+//
+// It stores 0 in s when s = 0 even though the inverse of 0 does not exist.
+//
+// The behavior is undefined if:
+//
+// - the provided params.Modulus is not odd
+// - s is not in the range [0, params.Modulus)
+// - s != 0 and the inverse does not exist
+// - params.Modulus does not satisfy the canonical [Signed62] invariants
+// - params.Inv62 is not the multiplicative inverse of params.Modulus (mod 2^62)
+//
+// In practice, this is only called with an odd prime modulus, which ensures the
+// inverse exists for every nonzero s in the specified range.
+func (s *Signed62) ModInverseNonConst(params *ModInverseParams) {
+	delta, f, g, d, e := int64(1), params.Modulus, *s, zero62, Signed62{1}
+	for g != zero62 {
+		var matrix divstepMatrix64
+		delta, matrix = divstepBatch62NonConst(delta, uint64(f[0]), uint64(g[0]))
+		transitionRemainders(&f, &g, &matrix)
+		transitionInverses(&d, &e, &matrix, params)
+	}
+
+	// The inverse, d, is currently in the range (-2*modulus, modulus).  Add the
+	// modulus when d is negative to bring it into the range (-modulus, modulus).
+	//
+	// The gcd, f, is either 1 or -1 for the supported inputs.  When f = -1,
+	// negate d over the signed integers so that d represents the inverse rather
+	// than its negation.  Note that this is negation over the signed integers,
+	// not negation modulo the modulus.
+	//
+	// Then, normalize the limbs to their canonical range.
+	//
+	// None of these operations can overflow int64s.   The modulus limbs are in
+	// [0, 2^62) for the lower four limbs and [0, 2^8) for the top limb and the
+	// signed limbs have magnitude less than 2^62.  Thus, adding the modulus
+	// produces limbs strictly within (-2^62, 2^63), and negation doesn't change
+	// the magnitude.  Normalization then reduces the limbs back to [0, 2^62).
+	d.addModulusIfNegativeNonConst(params)
+	d.negateLimbsIfGCDNegativeNonConst(f[4] < 0)
+	d.normalizeLimbs()
+
+	// Finally, d is in the range (-modulus, modulus).  Add the modulus when d
+	// is negative to obtain the canonical representative in [0, modulus), then
+	// normalize the limbs.
+	//
+	// This can't overflow per the previous discussion.
+	d.addModulusIfNegativeNonConst(params)
+	d.normalizeLimbs()
+	*s = d
 }

@@ -17,10 +17,6 @@ import (
 // bigTwoTo62 is the value 2^62 as a stdlib [big.Int].
 var bigTwoTo62 = new(big.Int).Lsh(big.NewInt(1), 62)
 
-// zero62 is the value 0 as a [Signed62] and is used to improve code
-// readability.
-var zero62 Signed62
-
 // ToBig returns the [Signed62] as a stdlib [big.Int].
 func (s *Signed62) ToBig() *big.Int {
 	sum := big.NewInt(s[4])
