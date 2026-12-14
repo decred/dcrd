@@ -26,6 +26,19 @@ const low62Mask = ((1 << 62) - 1)
 // modular inverse computation.
 type Signed62 [5]int64
 
+// ModInverseParams houses parameters for a modular multiplicative inverse
+// computation.
+type ModInverseParams struct {
+	// Modulus is the modulus over which to compute the modular inverse in the
+	// base-2^62 representation described by [Signed62].
+	//
+	// It MUST be odd and in the range [3, 2^256).
+	Modulus Signed62
+
+	// Inv62 is the inverse of [ModInverseParams.Modulus] modulo 2^62.
+	Inv62 int64
+}
+
 // accumulator128 provides a 128-bit accumulator for use in intermediate
 // calculations that require more than 64 bits.
 type accumulator128 struct {
@@ -186,7 +199,7 @@ var negInverseMod16 = [8]int64{15, 5, 3, 9, 7, 13, 11, 1}
 //	(2^-62) * [u v][d] = [(ud + ve)/2^62]
 //	          [q r][e]   [(qd + re)/2^62]
 //
-// See [transitionRemainders] for more details.
+// See [transitionRemainders] and [transitionInverses] for more details.
 type divstepMatrix64 struct {
 	u, v int64
 	q, r int64
@@ -516,4 +529,214 @@ func transitionRemainders(f, g *Signed62, matrix *divstepMatrix64) {
 	// The remaining value is the signed top limb.
 	f[4] = accF.Int64()
 	g[4] = accG.Int64()
+}
+
+// transitionInverses applies the provided scaled divstep transition matrix
+// (scaled by 2^62) directly to the given working modular inverse coefficients
+// (d and e) in place and in constant time.  It also adds whatever multiple of
+// the modulus is required to make the division by 2^62 exact.
+//
+// Both d and e must be in the range (-2M, M) where M is the provided modulus.
+// The updated d and e will be in the same range.
+//
+// Concretely, it computes:
+//
+//	d' = ((u*d + v*e + dm*M) / 2^62) (mod M)
+//	e' = ((q*d + r*e + em*M) / 2^62) (mod M)
+//
+// Equivalently, ignoring the multiples of M used to make the divisions exact:
+//
+//	[d'] = 2^-62*[u v][d] (mod M)
+//	[e']         [q r][e]
+//
+// The additional correction terms are needed because the transition matrix is
+// not guaranteed to satisfy ud + ve ≡ 0 (mod 2^62) or qd + re ≡ 0 (mod 2^62)
+// due to being derived entirely from the divsteps taken on the remainders (f
+// and g).
+func transitionInverses(d, e *Signed62, matrix *divstepMatrix64, params *ModInverseParams) {
+	// Divisibility correction
+	// -----------------------
+	//
+	// The goal is to calculate:
+	//   d' = ((u*d + v*e) / 2^62) (mod M)
+	//   e' = ((q*d + r*e) / 2^62) (mod M)
+	//
+	// However, as previously mentioned, the numerators are not necessarily
+	// evenly divisible by 2^62.  This is resolved by adding a multiple of M
+	// that makes the division exact.  Adding a multiple of M does not change
+	// the residue modulo M, so the resulting quotient has the desired residue.
+	//
+	// Let dn = u*d + v*e.  In order for dn to be evenly divisible by 2^62
+	// without changing the residue modulo M, an integer m is needed such that:
+	//
+	//   dn + m*M ≡ 0 (mod 2^62)
+	//
+	// Since M is odd, it is invertible modulo 2^62, so:
+	//
+	//   m ≡ -dn*M^(-1) (mod 2^62)
+	//
+	// Any representative of this residue makes the numerator divisible by 2^62
+	// and preserves its residue modulo M:
+	//
+	//   dn + m*M ≡ 0 (mod 2^62)
+	//   dn + m*M ≡ dn (mod M)
+	//
+	// Therefore:
+	//
+	//   d' ≡ ((dn + m*M) / 2^62) (mod M)
+	//
+	// Substituting the value of m gives:
+	//
+	//   d' ≡ (dn - (dn*M^(-1) (mod 2^62))*M) / 2^62 (mod M)
+	//
+	// The same argument applies to e', with dn replaced by q*d + r*e.
+	//
+	// Maintaining bounds
+	// ------------------
+	//
+	// Per section 8.3 of [SAFEGCD], the transition matrix coefficients satisfy
+	// |u| + |v| ≤ 2^62 and |q| + |r| ≤ 2^62.  Consequently, when d and e are in
+	// the symmetric range (-M, M), the uncorrected numerators are bounded by:
+	//
+	//   -2^62*M < u*d + v*e < 2^62*M
+	//   -2^62*M < q*d + r*e < 2^62*M
+	//
+	// After adding the correction multiple of M and dividing exactly by 2^62,
+	// the resulting coefficients are in the slightly larger range:
+	//
+	//   -2*M < d,e < M
+	//
+	// This asymmetric range is intentional, but it must not be allowed to grow
+	// indefinitely.  If the resulting negative coefficients were used directly
+	// as inputs to another transition, the negative bound would expand by M on
+	// each application.
+	//
+	// In order to prevent that, negative coefficients are normalized by adding
+	// M before applying the next transition so that:
+	//
+	//    -2*M < d,e < M            | input/output range
+	//    -M < d,e < M              | after adding M to negative coefficients
+	//
+	// Adding M does not change the residue modulo M, so the normalization
+	// preserves the represented modular inverse coefficient.
+	//
+	// Thus, each application has the stable range:
+	//
+	//   (-2*M, M) -> (-M, M) -> (-2*M, M)
+	//
+	// The correction terms in the divisibility section are responsible for
+	// making the division by 2^62 exact while the conditional normalization by
+	// adding M is responsible for maintaining the coefficient bounds across
+	// successive transitions.
+	//
+	// Note that the actual implementation fuses the conditional normalization
+	// into the correction terms, so it does not appear as a separate operation.
+	//
+	// Implementation notes
+	// --------------------
+	//
+	// The following computes the equations via multiply and add accumulation.
+	//
+	// The inverses are stored as [Signed62] which maintains limbs 0 through 3
+	// in the range [0, 2^62) and limb 4 carries the sign of the represented
+	// value.  The fact that the lower limbs are non-negative allows the faster
+	// [accumulator128.AddMixedProduct] to be used for them.
+	//
+	// The modulus is guaranteed to be non-negative, so all of its limbs,
+	// including its top limb, can use [accumulator128.AddMixedProduct].
+	//
+	// The inverses are safe to update in place because the transformation is
+	// performed from low to high limbs so that each input limb is consumed
+	// before it is overwritten by the corresponding output limb.
+	//
+	// The conditional normalization by adding M described in the maintaining
+	// bounds section is fused into the correction term by noting that
+	// conditionally replacing d by d + M and e by e + M in the numerators
+	// yields:
+	//
+	//   u*(d + [d<0]M) + v*(e + [e<0]M)
+	//   q*(d + [d<0]M) + r*(e + [e<0]M)
+	//
+	// So, when d < 0, an additional u*M is needed for the d' numerator and
+	// q*M for the e' numerator.  Likewise, when e < 0, an additional v*M and
+	// r*M are needed for the respective numerators.
+	dSignMask := d[4] >> 63
+	eSignMask := e[4] >> 63
+	dm := matrix.u&dSignMask + matrix.v&eSignMask
+	em := matrix.q&dSignMask + matrix.r&eSignMask
+
+	// Compute limb 0 and finalize the correction terms which make the low 62
+	// bits of each numerator zero, then discard them by shifting right by 62
+	// bits.
+	var accD, accE accumulator128
+	accD.AddMixedProduct(matrix.u, d[0])
+	accD.AddMixedProduct(matrix.v, e[0])
+	dm -= (params.Inv62*accD.Int64() + dm) & low62Mask
+	accD.AddMixedProduct(dm, params.Modulus[0])
+	accE.AddMixedProduct(matrix.q, d[0])
+	accE.AddMixedProduct(matrix.r, e[0])
+	em -= (params.Inv62*accE.Int64() + em) & low62Mask
+	accE.AddMixedProduct(em, params.Modulus[0])
+	accD.Rsh62()
+	accE.Rsh62()
+
+	// Add limb 1.  After the resulting value is shifted by 62 bits, its low 62
+	// bits become output limb 0.  Shift again to prepare for the next input
+	// limb.
+	accD.AddMixedProduct(matrix.u, d[1])
+	accD.AddMixedProduct(matrix.v, e[1])
+	accD.AddMixedProduct(dm, params.Modulus[1])
+	accE.AddMixedProduct(matrix.q, d[1])
+	accE.AddMixedProduct(matrix.r, e[1])
+	accE.AddMixedProduct(em, params.Modulus[1])
+	d[0] = accD.Low62()
+	e[0] = accE.Low62()
+	accD.Rsh62()
+	accE.Rsh62()
+
+	// Same for limb 2 and output limb 1.
+	accD.AddMixedProduct(matrix.u, d[2])
+	accD.AddMixedProduct(matrix.v, e[2])
+	accD.AddMixedProduct(dm, params.Modulus[2])
+	accE.AddMixedProduct(matrix.q, d[2])
+	accE.AddMixedProduct(matrix.r, e[2])
+	accE.AddMixedProduct(em, params.Modulus[2])
+	d[1] = accD.Low62()
+	e[1] = accE.Low62()
+	accD.Rsh62()
+	accE.Rsh62()
+
+	// Same for limb 3 and output limb 2.
+	accD.AddMixedProduct(matrix.u, d[3])
+	accD.AddMixedProduct(matrix.v, e[3])
+	accD.AddMixedProduct(dm, params.Modulus[3])
+	accE.AddMixedProduct(matrix.q, d[3])
+	accE.AddMixedProduct(matrix.r, e[3])
+	accE.AddMixedProduct(em, params.Modulus[3])
+	d[2] = accD.Low62()
+	e[2] = accE.Low62()
+	accD.Rsh62()
+	accE.Rsh62()
+
+	// Add limb 4 and produce output limb 3.
+	//
+	// Unlike limbs 0 through 3, limb 4 of each inverse pair is signed and may
+	// be negative, so those products must use the full signed product addition.
+	//
+	// However, as previously mentioned, the modulus is guaranteed to be
+	// non-negative, so it uses the faster mixed-sign product addition.
+	accD.AddSignedProduct(matrix.u, d[4])
+	accD.AddSignedProduct(matrix.v, e[4])
+	accD.AddMixedProduct(dm, params.Modulus[4])
+	accE.AddSignedProduct(matrix.q, d[4])
+	accE.AddSignedProduct(matrix.r, e[4])
+	accE.AddMixedProduct(em, params.Modulus[4])
+	d[3] = accD.Low62()
+	e[3] = accE.Low62()
+	accD.Rsh62()
+	accE.Rsh62()
+
+	// The remaining value is the signed top limb.
+	d[4] = accD.Int64()
+	e[4] = accE.Int64()
 }
