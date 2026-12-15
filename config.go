@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -299,6 +300,13 @@ func validLogLevel(logLevel string) bool {
 	return ok
 }
 
+// deprecatedSubsystems specifies deprecated subsystem identifiers along with an
+// explanation of their deprecation.
+var deprecatedSubsystems = map[string]string{
+	"ADXR": "the subsystem has been removed",
+	"BMGR": "the subsystem has been renamed to SYNC",
+}
+
 // supportedSubsystems returns a sorted slice of the supported subsystems for
 // logging purposes.
 func supportedSubsystems() []string {
@@ -316,52 +324,81 @@ func supportedSubsystems() []string {
 // parseAndSetDebugLevels attempts to parse the specified debug level and set
 // the levels accordingly.  An appropriate error is returned if anything is
 // invalid.
-func parseAndSetDebugLevels(debugLevel string) error {
+//
+// The returned slice contains any subsystems in the provided specification that
+// are deprecated when there is no error.
+func parseAndSetDebugLevels(debugLevel string) ([]string, error) {
 	// When the specified string doesn't have any delimiters, treat it as
 	// the log level for all subsystems.
 	if !strings.Contains(debugLevel, ",") && !strings.Contains(debugLevel, "=") {
 		// Validate debug log level.
 		if !validLogLevel(debugLevel) {
 			str := "the specified debug level [%v] is invalid"
-			return fmt.Errorf(str, debugLevel)
+			return nil, fmt.Errorf(str, debugLevel)
 		}
 
 		// Change the logging level for all subsystems.
 		setLogLevels(debugLevel)
 
-		return nil
+		return nil, nil
 	}
 
 	// Split the specified string into subsystem/level pairs while detecting
-	// issues and update the log levels accordingly.
-	for _, logLevelPair := range strings.Split(debugLevel, ",") {
-		if !strings.Contains(logLevelPair, "=") {
+	// issues.  Defer updating the log levels and reporting deprecated
+	// subsystems until all pairs have been validated to ensure the update is
+	// atomic when an error is encountered.
+	type logLevelPair struct {
+		subsysID string
+		logLevel string
+	}
+	var logLevelPairs []logLevelPair
+	var deprecated []string
+	if len(deprecatedSubsystems) > 0 {
+		deprecated = make([]string, 0, len(deprecatedSubsystems))
+	}
+	for pair := range strings.SplitSeq(debugLevel, ",") {
+		subsysID, logLevel, ok := strings.Cut(pair, "=")
+		if !ok {
 			str := "the specified debug level contains an invalid " +
 				"subsystem/level pair [%v]"
-			return fmt.Errorf(str, logLevelPair)
+			return nil, fmt.Errorf(str, pair)
 		}
 
-		// Extract the specified subsystem and log level.
-		fields := strings.Split(logLevelPair, "=")
-		subsysID, logLevel := fields[0], fields[1]
-
-		// Validate subsystem.
-		if _, exists := subsystemLoggers[subsysID]; !exists {
-			str := "the specified subsystem [%v] is invalid -- " +
-				"supported subsystems %v"
-			return fmt.Errorf(str, subsysID, supportedSubsystems())
+		// Determine whether the subsystem is active or deprecated.
+		_, exists := subsystemLoggers[subsysID]
+		_, isDeprecated := deprecatedSubsystems[subsysID]
+		if !exists && !isDeprecated {
+			str := "the specified subsystem [%v] is invalid -- supported " +
+				"subsystems %v"
+			return nil, fmt.Errorf(str, subsysID, supportedSubsystems())
 		}
 
-		// Validate log level.
+		// Validate log level.  This is intentionally applied to deprecated
+		// subsystems to ensure invalid levels for them are rejected.
 		if !validLogLevel(logLevel) {
 			str := "the specified debug level [%v] is invalid"
-			return fmt.Errorf(str, logLevel)
+			return nil, fmt.Errorf(str, logLevel)
 		}
 
-		setLogLevel(subsysID, logLevel)
+		// Accept deprecated subsystems for compatibility, but do not stage
+		// their log levels to be set below.
+		if isDeprecated && !exists {
+			if !slices.Contains(deprecated, subsysID) {
+				deprecated = append(deprecated, subsysID)
+			}
+
+			continue
+		}
+
+		logLevelPairs = append(logLevelPairs, logLevelPair{subsysID, logLevel})
 	}
 
-	return nil
+	// Apply the validated log levels only after all pairs have been checked.
+	for _, pair := range logLevelPairs {
+		setLogLevel(pair.subsysID, pair.logLevel)
+	}
+
+	return deprecated, nil
 }
 
 // validDbType returns whether or not dbType is a supported database type.
@@ -913,9 +950,15 @@ func loadConfig(appName string) (*config, []string, error) {
 	}
 
 	// Parse, validate, and set debug log level(s).
-	if err := parseAndSetDebugLevels(cfg.DebugLevel); err != nil {
+	deprecatedLoggerIDs, err := parseAndSetDebugLevels(cfg.DebugLevel)
+	if err != nil {
 		err := fmt.Errorf("%s: %w", funcName, err)
 		return nil, nil, err
+	}
+	for _, subsysID := range deprecatedLoggerIDs {
+		fmt.Fprintf(os.Stderr, "The %s logging subsystem is deprecated: %s -- "+
+			"please remove it from the debug level specification\n", subsysID,
+			deprecatedSubsystems[subsysID])
 	}
 
 	// Validate database type.
