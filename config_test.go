@@ -8,8 +8,11 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/decred/slog"
 )
 
 func TestMain(m *testing.M) {
@@ -39,6 +42,102 @@ func TestLoadConfig(t *testing.T) {
 	_, _, err := loadConfig(appName)
 	if err != nil {
 		t.Fatalf("Failed to load dcrd config: %s", err)
+	}
+}
+
+// TestParseAndSetDebugLevels ensures invalid debug level specifications leave
+// the logging levels unchanged, extra equals signs are rejected, and deprecated
+// subsystem IDs are returned for valid specifications.
+func TestParseAndSetDebugLevels(t *testing.T) {
+	oldLevel := rpcsLog.Level()
+	defer rpcsLog.SetLevel(oldLevel)
+
+	tests := []struct {
+		name      string   // test description
+		input     string   // debug level specification
+		wantIDs   []string // expected deprecated IDs
+		wantLevel string   // expected RPCS log level
+		valid     bool     // expected validity
+	}{{
+		name:      "invalid subsystem after valid pair",
+		input:     "RPCS=debug,INVALID=trace",
+		wantLevel: "warn",
+	}, {
+		name:      "additional equals sign",
+		input:     "RPCS=debug=trace",
+		wantLevel: "warn",
+	}, {
+		name:      "trailing comma",
+		input:     "RPCS=debug,",
+		wantLevel: "warn",
+	}, {
+		name:      "trailing equals sign",
+		input:     "RPCS=debug=",
+		wantLevel: "warn",
+	}, {
+		name:      "deprecated subsystem before invalid subsystem",
+		input:     "RPCS=debug,ADXR=trace,INVALID=debug",
+		wantLevel: "warn",
+	}, {
+		name:      "deprecated subsystem after invalid subsystem",
+		input:     "RPCS=debug,INVALID=debug,ADXR=trace",
+		wantLevel: "warn",
+	}, {
+		name:      "deprecated subsystem with invalid log level",
+		input:     "RPCS=debug,ADXR=invalid",
+		wantLevel: "warn",
+	}, {
+		name:      "deprecated subsystem before valid subsystem",
+		input:     "ADXR=trace,RPCS=debug",
+		wantIDs:   []string{"ADXR"},
+		wantLevel: "debug",
+		valid:     true,
+	}, {
+		name:      "deprecated subsystem after valid subsystem",
+		input:     "RPCS=debug,ADXR=trace",
+		wantIDs:   []string{"ADXR"},
+		wantLevel: "debug",
+		valid:     true,
+	}, {
+		name:      "duplicate deprecated subsystem only reported once",
+		input:     "RPCS=debug,ADXR=debug,ADXR=trace",
+		wantIDs:   []string{"ADXR"},
+		wantLevel: "debug",
+		valid:     true,
+	}}
+
+	for _, test := range tests {
+		// Force the RPCS level to warn to start with and determine the expected
+		// level after the parse from the test data.
+		setLogLevel("RPCS", "warn")
+		wantLevel, ok := slog.LevelFromString(test.wantLevel)
+		if !ok {
+			t.Fatalf("%q: invalid log level in test data", test.wantLevel)
+		}
+
+		// Parse and set the log levels according to the test data.
+		deprecatedIDs, err := parseAndSetDebugLevels(test.input)
+		if err != nil && test.valid {
+			t.Errorf("%q: unexpected err: %v", test.name, err)
+			continue
+		} else if err == nil && !test.valid {
+			t.Errorf("%q: unexpectedly succeeded", test.name)
+			continue
+		}
+
+		// Ensure the expected deprecated subsystem IDs are returned.
+		if !slices.Equal(deprecatedIDs, test.wantIDs) {
+			t.Errorf("%q: unexpected deprecated IDs -- got %v, want %v",
+				test.name, deprecatedIDs, test.wantIDs)
+			continue
+		}
+
+		// Ensure the RPCS log level is set to the expected one.
+		if gotLevel := rpcsLog.Level(); gotLevel != wantLevel {
+			t.Errorf("%q: RPCS log level changed to %v, want %v", test.name,
+				gotLevel, wantLevel)
+			continue
+		}
 	}
 }
 
