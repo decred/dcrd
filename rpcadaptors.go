@@ -528,7 +528,16 @@ func (*rpcLogManager) SupportedSubsystems() []string {
 //
 // This function is part of the rpcserver.LogManager interface implementation.
 func (*rpcLogManager) ParseAndSetDebugLevels(debugLevel string) error {
-	return parseAndSetDebugLevels(debugLevel)
+	deprecatedIDs, err := parseAndSetDebugLevels(debugLevel)
+	if err != nil {
+		return err
+	}
+	for _, subsysID := range deprecatedIDs {
+		dcrdLog.Warnf("The %s logging subsystem is deprecated: %s -- please "+
+			"remove it from the debug level specification", subsysID,
+			deprecatedSubsystems[subsysID])
+	}
+	return nil
 }
 
 // rpcSanityChecker provides a block sanity checker for use with the RPC and
