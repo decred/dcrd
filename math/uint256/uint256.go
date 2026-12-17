@@ -1643,6 +1643,8 @@ func (n Uint256) String() string {
 //	    hex: 0x (%#x) or 0X (%#X)
 //	'-' pad with spaces on the right (left-justify field)
 //	'0' pad with leading zeros rather than spaces
+//	'+' always print a leading '+' sign (the value is unsigned)
+//	' ' print a leading space before the digits when the '+' flag is absent
 //
 // Finally, it supports specification of the minimum number of digits
 // (precision) and output field width.  Examples:
@@ -1693,6 +1695,21 @@ func (n Uint256) Format(s fmt.State, ch rune) {
 		prefix = "0o"
 	}
 
+	// Determine the sign character per the '+' and ' ' (space) flags.  Since the
+	// type is unsigned, the value is always non-negative, so a leading '+' or
+	// space is emitted when the respective flag is specified.  The '+' flag
+	// takes precedence over the space flag.  This matches the behavior of the
+	// standard library fmt package for integral types.
+	//
+	// Note that the sign is placed before any base prefix (for example "+0x7")
+	// and counts towards the requested field width.
+	var sign string
+	if s.Flag('+') {
+		sign = "+"
+	} else if s.Flag(' ') {
+		sign = " "
+	}
+
 	// Determine how many zeros to pad with based on whether or not a minimum
 	// number of digits to output is specified.
 	//
@@ -1720,7 +1737,7 @@ func (n Uint256) Format(s fmt.State, ch rune) {
 	// precedence over the zero pad ('0') flag.  Per the above, the zero pad
 	// flag is ignored when a minimum number of digits is specified.
 	var leftPad, rightPad int
-	digitsPlusPrefixLen := len(prefix) + zeroPad + len(digits)
+	digitsPlusPrefixLen := len(sign) + len(prefix) + zeroPad + len(digits)
 	width, isWidthSet := s.Width()
 	if isWidthSet && digitsPlusPrefixLen < width {
 		switch pad := width - digitsPlusPrefixLen; {
@@ -1735,12 +1752,13 @@ func (n Uint256) Format(s fmt.State, ch rune) {
 
 	// Produce the following output:
 	//
-	//  [left pad][prefix][zero pad][digits][right pad]
+	//  [left pad][sign][prefix][zero pad][digits][right pad]
 	var buf bytes.Buffer
-	buf.Grow(leftPad + len(prefix) + zeroPad + len(digits) + rightPad)
+	buf.Grow(leftPad + len(sign) + len(prefix) + zeroPad + len(digits) + rightPad)
 	for i := 0; i < leftPad; i++ {
 		buf.WriteRune(' ')
 	}
+	buf.WriteString(sign)
 	buf.WriteString(prefix)
 	for i := 0; i < zeroPad; i++ {
 		buf.WriteRune('0')
