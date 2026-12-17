@@ -246,7 +246,7 @@ prove(ULT(r, order), "fully reduced result >= N")
 # stage.  Together with the previously proven bounds and reduction identity,
 # they imply the overall congruence r ≡ x (mod N).
 #
-# A direct assertion such as t == x_lo + (x >> 256)*P is intractable because
+# A direct assertion such as t == x_lo + (x >> 256)*N is intractable because
 # it introduces a monolithic 256x256 multiplier that appears nowhere in the
 # modeled code, so the SAT solver is forced into bit-level equivalence
 # checking between two structurally unrelated multiplier circuits.
@@ -266,9 +266,9 @@ prove(ULT(r, order), "fully reduced result >= N")
 #    64-bit limbs with the 7th limb small).
 # 2) Second reduction: Fold t_1's 5th, 6th, and 7th limbs back in the same way.
 #    This produces t_2 = t_1_lo + t_1_hi*c which fits in 258 bits (5 64-bit
-#    limbs with the 7th limb small)
+#    limbs with the 5th limb small)
 # 3) Third reduction: Fold t_2's 5th limb back in the same way.  This produces
-#    t_3 = t_2_lo + t_1_hi*c, where t_3 < 2N.
+#    t_3 = t_2_lo + t_2_hi*c, where t_3 < 2N.
 # 4) Final reduction: One conditional subtraction of N which is valid because
 #    t_3 < 2N.
 #
@@ -443,8 +443,8 @@ def prove_functional_congruence_lemmas():
     # d4 is zero when instantiated for the t4 block.
     #
     # The t4 additions are modeled as add64 with the carry-out assumed zero.
-    # This fact is proven above by the discard checks for the real totals, so
-    # this does not smuggle in a new assumption.
+    # These facts are proven above by the discard checks for the real totals, so
+    # this does not smuggle in new assumptions.
     # -------------------------------------------------------------------------
     d = BitVecs("d0 d1 d2 d3 d4", 64)
     w = [None]*5

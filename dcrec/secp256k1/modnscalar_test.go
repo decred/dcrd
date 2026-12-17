@@ -1138,8 +1138,8 @@ func TestModNScalarNegateRandom(t *testing.T) {
 	}
 }
 
-// checkModNScalarInverseProps checks algebraic properties of the
-// multiplicative modular inverse of scalars.
+// checkModNScalarInverseProps checks algebraic properties of the modular
+// multiplicative inverse of scalars.
 func checkModNScalarInverseProps(t *testing.T, val *ModNScalar) {
 	t.Helper()
 
