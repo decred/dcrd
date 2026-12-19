@@ -1025,7 +1025,7 @@ var wnaf5RecodeAdjustments = [32]uint64{
 	0, 15, 0, 13, 0, 11, 0, 9, 0, 7, 0, 5, 0, 3, 0, 1,
 }
 
-// wnafScalar represents a non-negative integer less than 2^129 encoded in
+// wnafScalar represents a non-negative integer less than 2^128 encoded in
 // width-5 windowed non-adjacent form (wNAF).
 //
 // wNAF is a signed-digit representation where the valid digits are 0, ±1, ±3,
@@ -1066,11 +1066,11 @@ var wnaf5RecodeAdjustments = [32]uint64{
 // The array contains one extra entry because a recoding may produce a carry
 // into an additional most-significant digit.
 type wnafScalar struct {
-	codes [130]uint8
+	codes [129]uint8
 	bits  uint8
 }
 
-// wnaf takes a non-negative integer less than 2^129 and returns its width-5
+// wnaf takes a non-negative integer less than 2^128 and returns its width-5
 // windowed non-adjacent form (wNAF) which is a unique signed-digit
 // representation such that non-zero digits are separated by at least 4 zeroes.
 // See [wnafScalar] for details on how the representation is encoded and how to
@@ -1103,12 +1103,14 @@ func wnaf(k *ModNScalar) wnafScalar {
 
 	// The arithmetic for wNAF recoding is performed over the ordinary integers,
 	// not modulo the curve order.  Moreover, this method is required to be
-	// called with the scalar's balanced integer representative, which is known
-	// to fit within 129 bits.
+	// called with the non-negative magnitude of the scalar's balanced integer
+	// representative, which is known to fit within 128 bits.
 	//
 	// Consequently, the scalar is first converted to a uint192 with three
-	// 64-bit limbs where the top limb is at most 1.
-	t0, t1, t2 := k.n[0], k.n[1], k.n[2]
+	// 64-bit limbs where the top limb is initially 0.  The additional limb is
+	// needed because the signed-digit adjustment can introduce a carry that
+	// extends the intermediate value to 129 bits.
+	t0, t1, t2 := k.n[0], k.n[1], uint64(0)
 
 	// This implementation is based on the standard width-w NAF recoding
 	// algorithm presented as Algorithm 3.35 in [GECC].  However, it has been

@@ -754,30 +754,47 @@ func checkWNAFEncoding(s *wnafScalar, origValue *big.Int) error {
 // non-adjacent form, where w is [wNAFWidth], produces valid results.
 func TestWNAF(t *testing.T) {
 	type wnafTest struct {
-		name string // test description
-		in   string // hex encoded test value
+		name     string // test description
+		in       string // hex encoded test value
+		wantBits uint8  // optional expected number of bits
 	}
 	extraTests := []wnafTest{{
 		name: "leading zeroes",
 		in:   "002f20569b90697ad471c1be6107814f",
 	}, {
-		name: "highest allowed bit only",
-		in:   "100000000000000000000000000000000",
+		name:     "highest allowed bit only",
+		in:       "80000000000000000000000000000000",
+		wantBits: 128,
 	}, {
-		name: "largest 129-bit value",
-		in:   "1ffffffffffffffffffffffffffffffff",
+		name:     "largest 128-bit value",
+		in:       "ffffffffffffffffffffffffffffffff",
+		wantBits: 129,
 	}, {
-		name: "130 bits when NAF encoded",
-		in:   "1f0000000000000000000000000000001",
+		name: "smallest value that is 129 digits when width-5 wNAF encoded",
+		in: func() string {
+			const (
+				maxNonZeroBit = 128
+				residue       = maxNonZeroBit % wNAFWidth
+				highBit       = maxNonZeroBit - residue
+				factor        = (1<<(wNAFWidth-1) - 1) << residue
+			)
+			bigOne := big.NewInt(1)
+			subtrahend := new(big.Int)
+			for bit := highBit - wNAFWidth; bit >= 0; bit -= wNAFWidth {
+				subtrahend.SetBit(subtrahend, bit, 1)
+			}
+			subtrahend.Mul(subtrahend, new(big.Int).SetUint64(uint64(factor)))
+
+			result := new(big.Int).Lsh(bigOne, maxNonZeroBit)
+			return result.Sub(result, subtrahend).Text(16)
+		}(),
+		wantBits: 129,
 	}, {
 		name: "alternating bits (0xa5)",
 		in:   "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5",
 	}, {
 		name: "alternating bits (0x5a)",
 		in:   "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a",
-	}, {
-		name: "all ones",
-		in:   "ffffffffffffffffffffffffffffffff",
 	}, {
 		name: "first term of balanced length-two representation #1",
 		in:   "b776e53fb55f6b006a270d42d64ec2b1",
@@ -811,6 +828,13 @@ func TestWNAF(t *testing.T) {
 		result := wnaf(mustModNScalar(test.in))
 		if err := checkWNAFEncoding(&result, fromHex(test.in)); err != nil {
 			t.Errorf("%q: %v", test.name, err)
+			continue
+		}
+
+		// Ensure the resulting encoding is the expected number of bits.
+		if test.wantBits != 0 && result.bits != test.wantBits {
+			t.Errorf("%q: unexpected number of bits -- got %d, want %d",
+				test.name, result.bits, test.wantBits)
 		}
 	}
 }
@@ -830,8 +854,8 @@ func TestWNAFRandom(t *testing.T) {
 	for i := 0; i < 100; i++ {
 		modNVal := randModNScalar(t, rng)
 
-		// Create a random balanced scalar representative to ensure it is under
-		// 129 bits and use it to create a big integer of the same value.
+		// Create a random balanced scalar representative to ensure it is at
+		// most 128 bits and use it to create a big integer of the same value.
 		k1, _ := splitK(modNVal)
 		if k1.IsOverHalfOrder() {
 			k1.Negate()
