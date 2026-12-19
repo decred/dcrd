@@ -19,10 +19,25 @@ var (
 	// oneModN is simply the number 1 as a mod n scalar.
 	oneModN = mustModNScalar("1")
 
-	// endoLambda is the positive version of the lambda constant used in the
-	// endomorphism.  It is stored here for convenience and to avoid recomputing
-	// it throughout the tests.
+	// The following constants are used in the endomorphism.  They are stored
+	// here for convenience and to avoid recomputing them throughout the tests.
+	//
+	// endoLambda is the positive version of the lambda constant.
+	//
+	// endoA1, endoA2, endoB1, and endoB2 are the lattice basis.  Since the a
+	// coordinates are not used by the code outside of tests, they are recovered
+	// from their respective b counterparts by the identity a ≡ −b*λ (mod N).
 	endoLambda = new(ModNScalar).NegateVal(endoNegLambda)
+	endoA1     = new(ModNScalar).Mul2(endoLambda, endoNegB1)
+	endoA2     = new(ModNScalar).Mul2(endoLambda, endoNegB2)
+	endoB1     = new(ModNScalar).NegateVal(endoNegB1)
+	endoB2     = new(ModNScalar).NegateVal(endoNegB2)
+
+	// splitK1Bound and splitK2Bound are the worst-case upper bounds for the
+	// absolute values of the balanced decomposed scalars based on the lattice
+	// basis vectors and the fixed-point approximation error when calculating
+	// the rounded lattice coefficients.
+	splitK1Bound, splitK2Bound = deriveLambdaDecompositionBounds()
 )
 
 // isValidJacobianPoint returns true if the point (x,y,z) is on the secp256k1
@@ -970,6 +985,121 @@ func modNBitLen(s *ModNScalar) uint16 {
 	return uint16(bits.Len64(s.n[0]))
 }
 
+// modNScalarGreaterThan returns whether the first scalar is greater than the
+// second scalar.  That is, it returns true when a > b.
+func modNScalarGreaterThan(a, b *ModNScalar) bool {
+	for i := len(a.n) - 1; i >= 0; i-- {
+		if a.n[i] != b.n[i] {
+			return a.n[i] > b.n[i]
+		}
+	}
+
+	return false
+}
+
+// deriveLambdaDecompositionBounds calculates and returns upper bounds for the
+// absolute values of the balanced decomposed scalars based on the lattice basis
+// vectors and the fixed-point approximation error when calculating the rounded
+// lattice coefficients.  It panics if the calculated bounds for the parameters
+// in use have a bit length greater than half the bit size of the group order.
+//
+// These are worst-case bounds that assume both coefficient errors (rounding
+// plus fixed-point approximation) can simultaneously approach their maximum
+// with signs that maximize the same coordinate.  This is not necessarily
+// achievable for any integer input.
+//
+// Therefore, tighter bounds exist, but these suffice to show the balanced
+// decomposed scalars for the parameters in use have a bit length of at most
+// half the bit size of the group order.
+func deriveLambdaDecompositionBounds() (k1Bound, k2Bound *ModNScalar) {
+	// toBalancedBig returns the balanced representative of the provided scalar
+	// as a big integer.  It is the equivalent value in the range (-N/2, N/2].
+	toBalancedBig := func(s *ModNScalar) *big.Int {
+		sBytes := s.Bytes()
+		v := new(big.Int).SetBytes(sBytes[:])
+		if s.IsOverHalfOrder() {
+			v.Sub(v, curveParams.N)
+		}
+		return v
+	}
+
+	// The decomposition calculates the following coefficients using fixed-point
+	// approximations with 320 fractional bits:
+	//
+	// g1 = b2*k/n
+	// g2 = -b1*k/n
+	//
+	// Specifically, the approximations use:
+	//
+	// z1 = floor(b2*2^320 / n)
+	// z2 = floor((-b1)*2^320 / n)
+	//
+	// Consequently, for each coefficient, the approximation error is:
+	//
+	// 0 ≤ gi - k*zi/2^320 ≤ k/2^320 < 2^-64
+	//
+	// The final inequality follows from 0 ≤ k < n < 2^256.
+	//
+	// The approximated coefficients are rounded to their nearest integers c1
+	// and c2 with halfway cases rounded up.  Thus, the difference between
+	// each exact coefficient g1,g2 and their corresponding rounded integer
+	// c1,c2 is strictly less than 1/2 + 2^-64 in absolute value.
+	//
+	// The resulting decomposition is the difference between (k, 0) and the
+	// corresponding lattice vector:
+	//
+	// (k1, k2) = (g1-c1)*(a1, b1) + (g2-c2)*(a2, b2)
+	//
+	// Applying the triangle inequality independently to each coordinate gives:
+	//
+	// |k1| < (1/2 + 2^-64)*(|a1| + |a2|)
+	// |k2| < (1/2 + 2^-64)*(|b1| + |b2|)
+	//
+	// Equivalently:
+	//
+	// |k1| < ((2^63 + 1)*(|a1| + |a2|)) / 2^64
+	// |k2| < ((2^63 + 1)*(|b1| + |b2|)) / 2^64
+	//
+	// Since the decomposed scalars are integers, the bounds returned are the
+	// largest integers strictly below these respective upper bounds.
+	//
+	// That is:
+	//
+	// k1Bound = ceil((2^63 + 1)*(|a1| + |a2|) / 2^64) - 1
+	// k2Bound = ceil((2^63 + 1)*(|b1| + |b2|) / 2^64) - 1
+	//
+	// These final calculations are transformed to floored division by using the
+	// integer identity ceil(p/2^64) - 1 = floor((p-1)/2^64):
+	//
+	// k1Bound = floor(((2^63 + 1)*(|a1| + |a2|) - 1) / 2^64)
+	// k2Bound = floor(((2^63 + 1)*(|b1| + |b2|) - 1) / 2^64)
+	bigOne := big.NewInt(1)
+	twoTo63PlusOne := new(big.Int).Add(new(big.Int).Lsh(bigOne, 63), bigOne)
+	calcBound := func(x, y *ModNScalar) *ModNScalar {
+		xBig, yBig := toBalancedBig(x), toBalancedBig(y)
+		sum := new(big.Int).Add(new(big.Int).Abs(xBig), new(big.Int).Abs(yBig))
+		bound := new(big.Int).Mul(sum, twoTo63PlusOne)
+		bound.Sub(bound, bigOne)
+		bound.Rsh(bound, 64)
+		return mustModNScalar(bound.Text(16))
+	}
+	k1Bound = calcBound(endoA1, endoA2)
+	k2Bound = calcBound(endoB1, endoB2)
+
+	// Ensure derived bounds have a bit length of at most half the bit size of
+	// the group order.
+	orderBitLenDiv2 := uint16(curveParams.N.BitLen() / 2)
+	if k1BitLen := modNBitLen(k1Bound); k1BitLen > orderBitLenDiv2 {
+		panic(fmt.Sprintf("calculated k1 bound %v has bit length %d > %d",
+			k1Bound, k1BitLen, orderBitLenDiv2))
+	}
+	if k2BitLen := modNBitLen(k2Bound); k2BitLen > orderBitLenDiv2 {
+		panic(fmt.Sprintf("calculated k2 bound %v has bit length %d > %d",
+			k2Bound, k2BitLen, orderBitLenDiv2))
+	}
+	return k1Bound, k2Bound
+}
+
 // checkLambdaDecomposition returns an error if the provided decomposed scalars
 // do not satisfy the required equation or they are not small in magnitude.
 func checkLambdaDecomposition(origK, k1, k2 *ModNScalar) error {
@@ -980,20 +1110,31 @@ func checkLambdaDecomposition(origK, k1, k2 *ModNScalar) error {
 		return fmt.Errorf("recomposed scalar %v != orig scalar", calcK)
 	}
 
+	// Ensure the decomposed scalars do not exceed the maximum bounds that
+	// follow from the lattice basis vectors and the fact that the decomposition
+	// rounds the lattice coefficients to their nearest integers.
+	absK1, absK2 := new(ModNScalar).Set(k1), new(ModNScalar).Set(k2)
+	if absK1.IsOverHalfOrder() {
+		absK1.Negate()
+	}
+	if absK2.IsOverHalfOrder() {
+		absK2.Negate()
+	}
+	if modNScalarGreaterThan(absK1, splitK1Bound) {
+		return fmt.Errorf("|k1|=%v > max allowed %v", absK1, splitK1Bound)
+	}
+	if modNScalarGreaterThan(absK2, splitK2Bound) {
+		return fmt.Errorf("|k2|=%v > max allowed %v", absK2, splitK2Bound)
+	}
+
 	// Ensure the decomposed scalars are small in magnitude by affirming their
-	// bit lengths do not exceed one more than half of the bit size of the
-	// underlying field.  This value is max(||v1||, ||v2||), where:
+	// bit lengths do not exceed half of the bit size of the group order.
 	//
-	// vector v1 = <endoA1, endoB1>
-	// vector v2 = <endoA2, endoB2>
-	const maxBitLen = 129
-	if k1.IsOverHalfOrder() {
-		k1.Negate()
-	}
-	if k2.IsOverHalfOrder() {
-		k2.Negate()
-	}
-	k1BitLen, k2BitLen := modNBitLen(k1), modNBitLen(k2)
+	// This is technically redundant because the above bounds are tighter, but
+	// this directly shows the looser bound given by the API contract is
+	// satisfied.
+	const maxBitLen = 128
+	k1BitLen, k2BitLen := modNBitLen(absK1), modNBitLen(absK2)
 	if k1BitLen > maxBitLen {
 		return fmt.Errorf("k1 scalar bit len %d > max allowed %d",
 			k1BitLen, maxBitLen)

@@ -796,6 +796,9 @@ func mul512Rsh320Round(n1, n2 *ModNScalar) ModNScalar {
 // splitK returns two scalars (k1 and k2) that are a balanced length-two
 // representation of the provided scalar such that k ≡ k1 + k2*λ (mod N), where
 // N is the secp256k1 group order.
+//
+// The balanced representatives of the returned scalars are guaranteed to be
+// strictly less than 2^128 in absolute value.
 func splitK(k *ModNScalar) (ModNScalar, ModNScalar) {
 	// The ultimate goal is to decompose k into two scalars that are around
 	// half the bit length of k such that the following equation is satisfied:
