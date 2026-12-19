@@ -1541,6 +1541,18 @@ func (p *Pool) acceptPR(pr *wire.MsgMixPairReq, hash *chainhash.Hash, id *idPubK
 		}
 	}
 
+	// Remove the PRs replaced by this one so that every outpoint is held by
+	// a single PR.
+	for i := range pr.UTXOs {
+		otherPRHash, ok := p.outPoints[pr.UTXOs[i].OutPoint]
+		if !ok {
+			continue
+		}
+		if otherPR, ok := p.prs[otherPRHash]; ok {
+			p.removePR(otherPR, "replaced")
+		}
+	}
+
 	// Accept the PR
 	p.prs[*hash] = pr
 	for i := range pr.UTXOs {

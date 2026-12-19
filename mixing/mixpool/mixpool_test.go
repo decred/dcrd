@@ -177,6 +177,7 @@ func (m *mockUTXO) mixprutxo(expires uint32) wire.MixPairReqUTXO {
 func makeMockUTXOs(rand io.Reader) map[string]*mockUTXO {
 	return map[string]*mockUTXO{
 		"A": makeMockUTXO(rand, 20e8),
+		"B": makeMockUTXO(rand, 20e8),
 	}
 }
 
@@ -424,4 +425,126 @@ func TestAccept(t *testing.T) {
 	}
 
 	t.Logf("%s", spew.Sdump(tx))
+}
+
+// newReplacementTestPR returns a signed PR spending the given coins that
+// expires at the given height.
+func newReplacementTestPR(t *testing.T, rand io.Reader, coins []*mockUTXO,
+	expires uint32) *wire.MsgMixPairReq {
+
+	t.Helper()
+
+	identityPub, identityPriv, err := generateSecp256k1(rand)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := *(*[33]byte)(identityPub.SerializeCompressed())
+
+	var inputValue int64
+	utxos := make([]wire.MixPairReqUTXO, 0, len(coins))
+	for _, coin := range coins {
+		utxos = append(utxos, coin.mixprutxo(expires))
+		inputValue += coin.Amount()
+	}
+	fee := int64(3000 * len(coins))
+	pr, err := wire.NewMsgMixPairReq(identity, expires, inputValue-fee,
+		string(mixing.ScriptClassP2PKHv0), wire.TxVersion, 0, 1,
+		inputValue, utxos, nil, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mixing.SignMessage(pr, identityPriv); err != nil {
+		t.Fatal(err)
+	}
+	pr.WriteHash(blake256.New())
+	return pr
+}
+
+// spendingTx returns a transaction spending the outpoint.
+func spendingTx(outPoint wire.OutPoint) *wire.MsgTx {
+	tx := wire.NewMsgTx()
+	tx.AddTxIn(wire.NewTxIn(&outPoint, 0, nil))
+	return tx
+}
+
+// TestReplacedPR ensures a PR spending the outpoints of an accepted PR with a
+// later expiry replaces that PR, leaving each outpoint held by a single PR.
+func TestReplacedPR(t *testing.T) {
+	t.Parallel()
+
+	coinA := utxoStore.byName["A"]
+	coinB := utxoStore.byName["B"]
+	spendA := spendingTx(coinA.outpoint)
+	spendB := spendingTx(coinB.outpoint)
+
+	accept := func(t *testing.T, testRand io.Reader, p *Pool, coins []*mockUTXO,
+		expires uint32) *wire.MsgMixPairReq {
+
+		t.Helper()
+		pr := newReplacementTestPR(t, testRand, coins, expires)
+		if _, err := p.AcceptMessage(pr, ZeroSource); err != nil {
+			t.Fatalf("PR expiring at %d not accepted: %v", expires, err)
+		}
+		return pr
+	}
+	inPool := func(p *Pool, pr *wire.MsgMixPairReq) bool {
+		hash := pr.Hash()
+		return p.HaveMessage(&hash)
+	}
+
+	t.Run("replaced PR leaves the pool", func(t *testing.T) {
+		t.Parallel()
+		testRand := testPRNG(t)
+
+		p := NewPool(&fakechain{height: 1000})
+		replaced := accept(t, testRand, p, []*mockUTXO{coinA}, 1010)
+		replacement := accept(t, testRand, p, []*mockUTXO{coinA}, 1011)
+		if inPool(p, replaced) {
+			t.Fatal("replaced PR remains in the pool")
+		}
+		prs := p.MixPRs()
+		if len(prs) != 1 || prs[0].Hash() != replacement.Hash() {
+			t.Fatalf("pool serves %d PRs, want only the replacement",
+				len(prs))
+		}
+		p.RemoveSpentPRs([]*wire.MsgTx{spendA})
+		if prs := p.MixPRs(); len(prs) != 0 {
+			t.Fatalf("pool serves %d PRs after the outpoint was spent",
+				len(prs))
+		}
+	})
+
+	t.Run("replacement outlives the replaced expiry", func(t *testing.T) {
+		t.Parallel()
+		testRand := testPRNG(t)
+
+		p := NewPool(&fakechain{height: 1000})
+		accept(t, testRand, p, []*mockUTXO{coinA}, 1010)
+		replacement := accept(t, testRand, p, []*mockUTXO{coinA}, 1020)
+		p.ExpireMessages(1010)
+		if !p.NonMixSpendsPR(spendA) {
+			t.Fatal("outpoint of the replacement is spendable after " +
+				"the replaced PR's expiry")
+		}
+		p.RemoveSpentPRs([]*wire.MsgTx{spendA})
+		if inPool(p, replacement) {
+			t.Fatal("replacement remains in the pool after its " +
+				"outpoint was spent")
+		}
+	})
+
+	t.Run("dropped outpoints are released", func(t *testing.T) {
+		t.Parallel()
+		testRand := testPRNG(t)
+
+		p := NewPool(&fakechain{height: 1000})
+		accept(t, testRand, p, []*mockUTXO{coinA, coinB}, 1010)
+		accept(t, testRand, p, []*mockUTXO{coinA}, 1011)
+		if p.NonMixSpendsPR(spendB) {
+			t.Fatal("outpoint dropped by the replacement is still held")
+		}
+		if !p.NonMixSpendsPR(spendA) {
+			t.Fatal("outpoint of the replacement is not held")
+		}
+	})
 }
