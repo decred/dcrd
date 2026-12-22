@@ -182,10 +182,14 @@ out:
 	bi.wg.Done()
 }
 
-// logProgress logs block progress as an information message.  In order to
-// prevent spam, it limits logging to one message every cfg.Progress seconds
-// with duration and totals included.
+// logProgress logs block progress as an information message at most once every
+// cfg.Progress seconds, including the duration and totals.  A zero interval
+// disables progress logging.
 func (bi *blockImporter) logProgress() {
+	if cfg.Progress == 0 {
+		return
+	}
+
 	bi.receivedLogBlocks++
 
 	now := time.Now()
