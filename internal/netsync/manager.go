@@ -970,16 +970,17 @@ func (m *SyncManager) OnTx(peer *Peer, tx *dcrutil.Tx) []*dcrutil.Tx {
 		return nil
 	}
 
-	// NOTE: The expected sequence of events for inventory propagation is
-	// technically sending an inventory message and allowing the remote peer to
-	// decide whether or not they want to request the transaction via a getdata
-	// message.
-	//
-	// However, primarily due to inherited legacy behavior, there is no check
-	// here to disconnect peers for sending unsolicited transactions.  This
-	// behavior is retained in order to provide interoperability since changing
-	// it now could potentially cause issues for any wallets that rely on it.
+	// The remote peer is misbehaving when the transaction was not requested.
 	txHash := tx.Hash()
+	m.requestMtx.Lock()
+	requested := m.isRequestedTxFromPeer(peer, txHash)
+	m.requestMtx.Unlock()
+	if !requested {
+		log.Warnf("Got unrequested tx %v from %s -- disconnecting", txHash,
+			peer)
+		peer.Disconnect()
+		return nil
+	}
 
 	// Ignore transactions that have already been rejected.  The transaction was
 	// unsolicited if it was already previously rejected.
