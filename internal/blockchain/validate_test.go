@@ -2442,7 +2442,7 @@ func TestBlake3PowSemantics(t *testing.T) {
 	// Create a block that is solved with the new hash algorithm, and unsolved
 	// with the original hash algorithm.
 	//
-	// The block should be rejected because the agenda is NOT active.
+	// The header and block should be rejected because the agenda is NOT active.
 	//
 	// ...
 	//    \-> bsvhbad
@@ -2467,6 +2467,7 @@ func TestBlake3PowSemantics(t *testing.T) {
 		}
 		g.UpdateBlockState("bsvhbad", origHash, "bsvhbad", bsvhbad)
 	}
+	g.RejectHeader("bsvhbad", ErrHighHash)
 	g.RejectTipBlock(ErrHighHash)
 
 	// -------------------------------------------------------------------------
@@ -2496,7 +2497,7 @@ func TestBlake3PowSemantics(t *testing.T) {
 	// Create a block that is solved with the original hash algorithm and
 	// unsolved with the new one.
 	//
-	// The block should be rejected because the agenda is active.
+	// The header and block should be rejected because the agenda is active.
 	//
 	// ...
 	//    \-> b1bad
@@ -2506,20 +2507,16 @@ func TestBlake3PowSemantics(t *testing.T) {
 	blake3AnchorName := tipName
 	outs = g.OldestCoinbaseOuts()
 	b1bad := g.NextBlock("b1bad", &outs[0], outs[1:], replaceVers)
-	// This test requires the block to be solved for the original hash
-	// algorithm and unsolved for the updated one, but since the difficulty is
-	// so low in the tests, the block might still end up being inadvertently
-	// solved.  It can't be checked inside a munger because the block is
-	// finalized after the function returns and those changes could also
-	// inadvertently solve the block.  Thus, just increment the nonce until both
-	// conditions are satisfied and then replace it in the generator's state.
 	{
+		// See the comment on bsvhbad for a description of why this logic is
+		// needed.
 		origHash := b1bad.BlockHash()
 		for !isSolvedV1(&b1bad.Header) || isSolvedV2(&b1bad.Header) {
 			b1bad.Header.Nonce++
 		}
 		g.UpdateBlockState("b1bad", origHash, "b1bad", b1bad)
 	}
+	g.RejectHeader("b1bad", ErrHighHash)
 	g.RejectTipBlock(ErrHighHash)
 
 	// -------------------------------------------------------------------------
@@ -2559,8 +2556,8 @@ func TestBlake3PowSemantics(t *testing.T) {
 	// Create a block that is mined with the new hash algorithm and uses the
 	// version 1 difficulty algorithm.
 	//
-	// The block should be rejected because the agenda is active and the block
-	// claims the wrong required difficulty.
+	// The header and block should be rejected because the agenda is active and
+	// the block claims the wrong required difficulty.
 	//
 	// ... -> b1 -> b2
 	//                \-> b3bad
@@ -2570,7 +2567,35 @@ func TestBlake3PowSemantics(t *testing.T) {
 	g.UsePowDiffAlgo(chaingen.PDAEma)
 	outs = g.OldestCoinbaseOuts()
 	g.NextBlock("b3bad", &outs[0], outs[1:], replaceVers)
+	g.RejectHeader("b3bad", ErrUnexpectedDifficulty)
 	g.RejectTipBlock(ErrUnexpectedDifficulty)
+
+	// -------------------------------------------------------------------------
+	// Create a block that claims the correct difficulty according to the new
+	// difficulty algorithm, but is only solved with the original hash
+	// algorithm.
+	//
+	// The header and block should be rejected because the agenda is active.
+	//
+	// ... -> b1 -> b2
+	//                \-> b3bad2
+	// -------------------------------------------------------------------------
+
+	g.SetTip(tipName)
+	g.UsePowDiffAlgo(chaingen.PDAAsert, blake3AnchorName)
+	outs = g.OldestCoinbaseOuts()
+	b3bad2 := g.NextBlock("b3bad2", &outs[0], outs[1:], replaceVers)
+	{
+		// See the comment on bsvhbad for a description of why this logic is
+		// needed.
+		origHash := b3bad2.BlockHash()
+		for !isSolvedV1(&b3bad2.Header) || isSolvedV2(&b3bad2.Header) {
+			b3bad2.Header.Nonce++
+		}
+		g.UpdateBlockState("b3bad2", origHash, "b3bad2", b3bad2)
+	}
+	g.RejectHeader("b3bad2", ErrHighHash)
+	g.RejectTipBlock(ErrHighHash)
 
 	// -------------------------------------------------------------------------
 	// Create a block that is mined with the new hash and difficulty algorithms.
