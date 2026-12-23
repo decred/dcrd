@@ -713,10 +713,10 @@ func checkProofOfWorkSanity(header *wire.BlockHeader, powLimit *big.Int, flags B
 	// protect against various forms of malicious behavior.
 	//
 	// Thus, allow valid proof of work under both algorithms while rejecting
-	// blocks that satisify neither here in the context free checks and allow
-	// the contextual checks that happen later to ensure the proof of work is
-	// valid specifically for the correct hash algorithm as determined by the
-	// state of the blake3 proof of work agenda.
+	// blocks that satisfy neither here in the context free checks and allow the
+	// positional and contextual checks that happen later to ensure the proof of
+	// work is valid specifically for the correct hash algorithm as determined
+	// by the state of the blake3 proof of work agenda.
 	powHashV1 := header.PowHashV1()
 	err := standalone.CheckProofOfWork(&powHashV1, header.Bits, powLimit)
 	if err != nil {
@@ -1150,31 +1150,64 @@ func (b *BlockChain) isOldBlockVersionByMajority(header *wire.BlockHeader, block
 
 // checkDifficultyPositional ensures the difficulty specified in the block
 // header matches the calculated difficulty based on the difficulty retarget
-// rules.  These checks do not, and must not, rely on having the full block data
-// of all ancestors available.
+// rules and that the header satisfies that difficulty under the associated
+// proof of work hash function.  These checks do not, and must not, rely on
+// having the full block data of all ancestors available.
+//
+// The flags modify the behavior of this function as follows:
+//   - BFNoPoWCheck: The check to ensure the block hash is less than the target
+//     difficulty is not performed.
 //
 // This function MUST be called with the chain state lock held (for writes).
-func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNode *blockNode) error {
+func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNode *blockNode, flags BehaviorFlags) error {
 	// -------------------------------------------------------------------------
-	// The ability to determine whether or not the blake3 proof of work agenda
-	// is active is not possible in the general case here because that relies on
-	// additional context that is not available in the positional checks.
-	// However, it is important to check for valid bits in the positional checks
-	// to protect against various forms of malicious behavior.
+	// It is not always possible to determine whether the blake3 proof of work
+	// agenda defined in DCP0011 is active using positional information alone
+	// because doing so can require additional context that is not available
+	// during positional validation.
 	//
-	// Thus, with the exception of the special cases where it is possible to
-	// definitively determine the agenda is active, allow valid difficulty bits
-	// under both difficulty algorithms while rejecting blocks that satisify
-	// neither here in the positional checks and allow the contextual checks
-	// that happen later to ensure the difficulty bits are valid specifically
-	// for the correct difficulty algorithm as determined by the state of the
-	// blake3 proof of work agenda.
+	// However, it is important to check for valid bits and proof of work in the
+	// positional checks to protect against various forms of malicious behavior.
+	//
+	// Thus, when it is possible to definitively determine the state of the
+	// agenda, only allow valid difficulty bits and proof of work per the
+	// difficulty algorithm and proof of work function in effect.
+	//
+	// Otherwise, allow valid difficulty bits and proof of work under both
+	// possibilities while rejecting blocks that satisfy neither and allow
+	// the contextual checks that happen later to ensure the correct ones were
+	// used.
+	//
+	// Note that the blake3 agenda simultaneously changes both the difficulty
+	// algorithm and the proof of work hash function, so they must be enforced
+	// as a pair.
 	// -------------------------------------------------------------------------
 
+	// checkSolved ensures the provided hash is less than the difficulty
+	// specified in the block header unless the [BFNoPoWCheck] flag is set.
+	checkSolved := func(powHash chainhash.Hash) error {
+		if flags&BFNoPoWCheck == BFNoPoWCheck {
+			return nil
+		}
+		err := standalone.CheckProofOfWorkHash(&powHash, header.Bits)
+		return standaloneToChainRuleError(err)
+	}
+
 	// Ensure the difficulty specified in the block header matches the
-	// calculated difficulty using the algorithm defined in DCP0011 when the
-	// blake3 proof of work agenda is always active.
-	if b.isBlake3PowAgendaForcedActive() {
+	// calculated difficulty using the algorithm defined in DCP0011 and that the
+	// header satisfies that difficulty under the associated blake3 proof of
+	// work hash function when the blake3 proof of work agenda is known to be
+	// active.
+	const agendaID = chaincfg.VoteIDBlake3Pow
+	agendaInfo, err := b.isAgendaActivePositionalByID(prevNode, agendaID)
+	if err != nil {
+		return err
+	}
+	if agendaInfo.isValid && agendaInfo.isActive {
+		// It is fine to use this method because it makes use of the positional
+		// agenda determination that was just established as active which means
+		// it will not require the additional context that is not necessarily
+		// available that it otherwise might.
 		blake3Diff := b.calcNextBlake3Diff(prevNode)
 		if header.Bits != blake3Diff {
 			str := fmt.Sprintf("block difficulty of %d is not the expected "+
@@ -1182,43 +1215,24 @@ func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNod
 				blake3Diff)
 			return ruleError(ErrUnexpectedDifficulty, str)
 		}
-
-		return nil
-	}
-
-	// A cached anchor point for the difficulty algorithm defined in DCP0011 is
-	// set when the contextual checks have determined that the agenda is
-	// actually active.
-	//
-	// Since contextual checks for previous block(s) may or may not have been
-	// done yet, this can't be relied on entirely, however, it is a nice
-	// optimization when it can be used.
-	//
-	// In practice, once the chain is synced, and the agenda is active, the
-	// anchor will be set and thus this can run immediately.
-	cachedAnchor := b.cachedBlake3WorkDiffAnchor.Load()
-	if cachedAnchor != nil && cachedAnchor.IsAncestorOf(prevNode) {
-		blake3Diff := b.calcNextBlake3DiffFromAnchor(prevNode, cachedAnchor)
-		if header.Bits != blake3Diff {
-			str := fmt.Sprintf("block difficulty of %d is not the expected "+
-				"value of %d (difficulty algorithm: ASERT)", header.Bits,
-				blake3Diff)
-			return ruleError(ErrUnexpectedDifficulty, str)
-		}
-
-		return nil
+		return checkSolved(header.PowHashV2())
 	}
 
 	// Only the original difficulty algorithm needs to be checked when it is
 	// impossible for the blake3 proof of work agenda to be active or the block
 	// is not solved for blake3.
 	//
-	// Note that since the case where the blake3 proof of work agenda is always
-	// active is already handled above, the only remaining way for the agenda to
-	// be active is for it to have been voted in which requires voting to be
-	// possible (stake validation height), at least one interval of voting, and
-	// one interval of being locked in.
+	// Note that since the case where the blake3 proof of work agenda is known
+	// to be active is already handled above, the only remaining way for the
+	// agenda to be active is for it to have been voted in on networks that have
+	// no historical agenda state specified which requires voting to be possible
+	// (stake validation height), at least one interval of voting, and one
+	// interval of being locked in.
 	isSolvedBlake3 := func(header *wire.BlockHeader) bool {
+		// This is intentionally not using the [checkSolved] helper because the
+		// result is used as a heuristic to select the candidate-anchor path
+		// rather than to enforce proof of work and therefore must not be
+		// skipped when the [BFNoPoWCheck] flag is set.
 		powHash := header.PowHashV2()
 		err := standalone.CheckProofOfWorkHash(&powHash, header.Bits)
 		return err == nil
@@ -1230,12 +1244,16 @@ func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNod
 	if !isMainNet(b.chainParams) {
 		minBlake3BlockVersion++
 	}
-	isBlake3PossiblyActive := uint32(header.Version) >= minBlake3BlockVersion &&
+	isBlake3KnownInactive := agendaInfo.isValid && !agendaInfo.isActive
+	isBlake3PossiblyActive := !isBlake3KnownInactive &&
+		uint32(header.Version) >= minBlake3BlockVersion &&
 		int64(header.Height) >= firstPossibleActivationHeight
 	if !isBlake3PossiblyActive || !isSolvedBlake3(header) {
 		// Ensure the difficulty specified in the block header matches the
-		// calculated difficulty based on the previous block and difficulty
-		// retarget rules for the blake256 hash algorithm used at Decred launch.
+		// calculated difficulty based on the difficulty retarget rules for the
+		// blake256 hash algorithm used at Decred launch and that the header
+		// satisfies that difficulty under the associated blake256 proof of work
+		// hash function.
 		blake256Diff := b.calcNextBlake256Diff(prevNode, header.Timestamp)
 		if header.Bits != blake256Diff {
 			str := fmt.Sprintf("block difficulty of %d is not the expected "+
@@ -1243,19 +1261,17 @@ func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNod
 				blake256Diff)
 			return ruleError(ErrUnexpectedDifficulty, str)
 		}
-
-		return nil
+		return checkSolved(header.PowHashV1())
 	}
 
-	// At this point, the blake3 proof of work agenda might possibly be active
-	// and the block is solved using blake3, so the agenda is very likely
-	// active.
+	// At this point, the blake3 proof of work agenda is possibly active and the
+	// block is solved using blake3, so the agenda is very likely active.
 	//
 	// Calculating the required difficulty once the agenda activates for the
 	// algorithm defined in DCP0011 requires the block prior to the activation
 	// of the agenda as an anchor.  However, as previously discussed, the
 	// additional context needed to definitively determine when the agenda
-	// activated is not available here in the positional checks.
+	// activated is not always available here in the positional checks.
 	//
 	// In light of that, the following logic uses the fact that the agenda could
 	// have only possibly activated at a rule change activation interval to
@@ -1303,15 +1319,16 @@ func (b *BlockChain) checkDifficultyPositional(header *wire.BlockHeader, prevNod
 	//
 	// Ensure the difficulty specified in the block header matches the
 	// calculated difficulty based on the previous block and difficulty retarget
-	// rules for the blake256 hash algorithm used at Decred launch.
+	// rules for the blake256 hash algorithm used at Decred launch and that the
+	// header satisfies that difficulty under the associated blake256 proof of
+	// work hash function.
 	blake256Diff := b.calcNextBlake256Diff(prevNode, header.Timestamp)
 	if header.Bits != blake256Diff {
 		str := fmt.Sprintf("block difficulty of %d is not the expected value "+
 			"of %d (difficulty algorithm: EMA)", header.Bits, blake256Diff)
 		return ruleError(ErrUnexpectedDifficulty, str)
 	}
-
-	return nil
+	return checkSolved(header.PowHashV1())
 }
 
 // checkBlockHeaderPositional performs several validation checks on the block
@@ -1364,7 +1381,7 @@ func (b *BlockChain) checkBlockHeaderPositional(header *wire.BlockHeader, prevNo
 
 		// Ensure the difficulty specified in the block header matches the
 		// calculated difficulty based on the difficulty retarget rules.
-		err := b.checkDifficultyPositional(header, prevNode)
+		err := b.checkDifficultyPositional(header, prevNode, flags)
 		if err != nil {
 			return err
 		}
