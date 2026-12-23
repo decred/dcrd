@@ -2738,7 +2738,8 @@ func (s *server) DonePeer(sp *serverPeer) {
 }
 
 // BanPeer bans and disconnects a peer that has already been connected to the
-// server by ip unless banning is disabled or the peer has been whitelisted.
+// server by ip unless banning is disabled, the peer has been whitelisted, or
+// the peer is on a loopback address.
 func (s *server) BanPeer(sp *serverPeer, reason string) {
 	// No warning is logged when banning is disabled.
 	if cfg.DisableBanning {
@@ -2746,6 +2747,12 @@ func (s *server) BanPeer(sp *serverPeer, reason string) {
 	}
 	if sp.isWhitelisted {
 		srvrLog.Debugf("Misbehaving whitelisted peer %s: %s", sp, reason)
+		return
+	}
+	if net.IP(sp.remoteAddr.IP).IsLoopback() {
+		srvrLog.Debugf("Misbehaving local peer %s: %s -- disconnecting", sp,
+			reason)
+		sp.Disconnect()
 		return
 	}
 
